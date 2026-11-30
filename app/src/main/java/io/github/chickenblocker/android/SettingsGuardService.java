@@ -85,9 +85,6 @@ public final class SettingsGuardService extends AccessibilityService {
     }
 
     private void inspectProtectedWindow() {
-        if (NativeBlockPolicy.isOneOffBypassActive(this)) {
-            return;
-        }
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || root.getPackageName() == null) {
             return;
@@ -99,6 +96,13 @@ public final class SettingsGuardService extends AccessibilityService {
         }
 
         PageSnapshot page = PageSnapshot.from(root);
+        if (SETTINGS_PACKAGE.equals(rootPackage) && page.matchesScreenTimeoutPage()) {
+            blockCurrentPage("screen timeout settings");
+            return;
+        }
+        if (NativeBlockPolicy.isOneOffBypassActive(this)) {
+            return;
+        }
         if (inspectPictureInPictureSettings(page)) {
             return;
         }
@@ -512,6 +516,13 @@ public final class SettingsGuardService extends AccessibilityService {
                     && (hasTextContaining("picture-in-picture")
                     || hasTextContaining("picture in picture"))
                     && hasSwitch();
+        }
+
+        boolean matchesScreenTimeoutPage() {
+            return hasText("screen timeout")
+                    && hasText("15 seconds")
+                    && hasText("30 seconds")
+                    && hasText("1 minute");
         }
 
         private boolean matchesAppLabel(String appLabel) {
