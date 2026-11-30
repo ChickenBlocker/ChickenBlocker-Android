@@ -1,6 +1,7 @@
 package io.github.chickenblocker.android;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.pm.ResolveInfo;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
@@ -31,6 +32,8 @@ public final class RuleAppPickerActivity extends Activity {
     private LinearLayout content;
     private LinearLayout appsList;
     private Map<String, String> launchableApps;
+    private Set<String> storedAtOpen;
+    private Set<String> recentAdditionsAtOpen;
     private Set<String> pendingRemovalsAtOpen;
     private final Set<String> selection = new HashSet<>();
     private String query = "";
@@ -44,9 +47,10 @@ public final class RuleAppPickerActivity extends Activity {
             return;
         }
         launchableApps = launchableApps();
-        Set<String> stored = NativeBlockPolicy.getPackages(this, mode);
+        storedAtOpen = NativeBlockPolicy.getPackages(this, mode);
+        recentAdditionsAtOpen = NativeBlockPolicy.recentAdditions(this, mode);
         pendingRemovalsAtOpen = NativeBlockPolicy.pendingRemovals(this, mode);
-        Set<String> initialChecked = new HashSet<>(stored);
+        Set<String> initialChecked = new HashSet<>(storedAtOpen);
         initialChecked.removeAll(pendingRemovalsAtOpen);
         selection.addAll(initialChecked);
 
@@ -74,6 +78,23 @@ public final class RuleAppPickerActivity extends Activity {
         save.setAllCaps(false);
         save.setOnClickListener(view -> saveChanges());
         titleRow.addView(save);
+        if (NativeBlockPolicy.hasRevertiblePackageChanges(this, mode)) {
+            Button undo = new Button(this);
+            undo.setText("Undo");
+            undo.setAllCaps(false);
+            undo.setOnClickListener(view -> new AlertDialog.Builder(this)
+                    .setTitle("Undo changes to "
+                            + NativeBlockPolicy.ruleTitle(this, mode) + "?")
+                    .setMessage("This cancels pending removals and rolls back additions made "
+                            + "during the last hour.")
+                    .setNegativeButton("Keep", null)
+                    .setPositiveButton("Undo", (dialog, which) -> {
+                        NativeBlockPolicy.revertPackageChanges(this, mode);
+                        recreate();
+                    })
+                    .show());
+            titleRow.addView(undo);
+        }
         content.addView(titleRow);
 
         TextView note = Ui.text(
@@ -162,6 +183,10 @@ public final class RuleAppPickerActivity extends Activity {
         });
         for (Map.Entry<String, String> app : installed) {
             String packageName = app.getKey();
+            if (pendingRemovalsAtOpen.contains(packageName)
+                    && !selection.contains(packageName)) {
+                continue;
+            }
             if (!matchesQuery(app.getValue(), packageName)) {
                 continue;
             }
@@ -170,7 +195,8 @@ public final class RuleAppPickerActivity extends Activity {
                     packageName,
                     app.getValue(),
                     selection.contains(packageName),
-                    pendingRemovalsAtOpen.contains(packageName)
+                    recentAdditionsAtOpen.contains(packageName)
+                            || !storedAtOpen.contains(packageName)
             ));
         }
         if (!anyInstalled) {
@@ -179,6 +205,10 @@ public final class RuleAppPickerActivity extends Activity {
 
         List<String> hidden = new ArrayList<>();
         for (String packageName : NativeBlockPolicy.getPackages(this, mode)) {
+            if (pendingRemovalsAtOpen.contains(packageName)
+                    && !selection.contains(packageName)) {
+                continue;
+            }
             if (!launchableApps.containsKey(packageName) && matchesQuery(packageName, packageName)) {
                 hidden.add(packageName);
             }
@@ -205,7 +235,8 @@ public final class RuleAppPickerActivity extends Activity {
                         packageName,
                         packageName,
                         selection.contains(packageName),
-                        pendingRemovalsAtOpen.contains(packageName)
+                        recentAdditionsAtOpen.contains(packageName)
+                                || !storedAtOpen.contains(packageName)
                 ));
             }
         }
@@ -218,10 +249,13 @@ public final class RuleAppPickerActivity extends Activity {
     }
 
     private CheckBox appCheckBox(String packageName, String title, boolean checked,
-            boolean pendingRemoval) {
+            boolean fresh) {
         CheckBox checkBox = new CheckBox(this);
-        checkBox.setText(title
-                + (pendingRemoval && !checked ? "\nRemoval pending for next 05:00" : ""));
+        checkBox.setText(title + (fresh ? "\nNew" : ""));
+        if (fresh) {
+            checkBox.setTextColor(Ui.STATUS_GOOD);
+            checkBox.setTypeface(checkBox.getTypeface(), android.graphics.Typeface.BOLD);
+        }
         checkBox.setChecked(checked);
         Drawable icon = Ui.appIcon(this, packageName, 34);
         checkBox.setCompoundDrawables(icon, null, null, null);
@@ -237,14 +271,18 @@ public final class RuleAppPickerActivity extends Activity {
     }
 
     private void saveChanges() {
-        startActivity(new android.content.Intent(this, ActiveWaitActivity.class)
-                .putExtra(ActiveWaitActivity.EXTRA_MODE, mode)
-                .putExtra(ActiveWaitActivity.EXTRA_BEGIN_WAIT, true)
-                .putExtra(ActiveWaitActivity.EXTRA_SAVE_PACKAGE_CHANGES, true)
-                .putStringArrayListExtra(
-                        ActiveWaitActivity.EXTRA_SELECTED_PACKAGES,
-                        new ArrayList<>(selection)
-                ));
+        if (NativeBlockPolicy.preparePackageSelection(this, mode, selection)) {
+            startActivity(new android.content.Intent(this, ActiveWaitActivity.class)
+                    .putExtra(ActiveWaitActivity.EXTRA_MODE, mode)
+                    .putExtra(ActiveWaitActivity.EXTRA_BEGIN_WAIT, true)
+                    .putExtra(ActiveWaitActivity.EXTRA_SAVE_PACKAGE_CHANGES, true)
+                    .putStringArrayListExtra(
+                            ActiveWaitActivity.EXTRA_SELECTED_PACKAGES,
+                            new ArrayList<>(selection)
+                    ));
+        } else {
+            Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+        }
         finish();
     }
 

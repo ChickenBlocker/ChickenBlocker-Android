@@ -89,21 +89,6 @@ public final class RuleListActivity extends Activity {
         );
         content.addView(status);
 
-        if (NativeBlockPolicy.hasRevertibleChanges(this)) {
-            Button revert = compactButton("Revert planned changes");
-            revert.setOnClickListener(view -> new AlertDialog.Builder(this)
-                    .setTitle("Revert planned changes?")
-                    .setMessage("This cancels pending removals and restores app lists from before "
-                            + "additions made during the last hour.")
-                    .setNegativeButton("Keep", null)
-                    .setPositiveButton("Revert", (dialog, which) -> {
-                        NativeBlockPolicy.revertPendingChanges(this);
-                        render();
-                    })
-                    .show());
-            content.addView(revert);
-        }
-
         List<String> plannedBypasses = NativeBlockPolicy.upcomingOneOffBypasses(this);
         if (!plannedBypasses.isEmpty()) {
             TextView bypassHeading = Ui.text(
@@ -135,16 +120,15 @@ public final class RuleListActivity extends Activity {
         content.addView(Ui.text(this, "Always blocked in detected browsers", 14, false,
                 Ui.TEXT_SECONDARY));
 
-        List<String> sites = new ArrayList<>(NativeBlockPolicy.getBlockedSites(this));
-        sites.sort(String::compareToIgnoreCase);
         Set<String> pendingRemovals = NativeBlockPolicy.pendingSiteRemovals(this);
-        List<String> siteLabels = new ArrayList<>();
-        for (String site : sites) {
-            siteLabels.add(pendingRemovals.contains(site) ? site + " (removes 05:00)" : site);
+        Set<String> recentAdditions = NativeBlockPolicy.recentSiteAdditions(this);
+        recentAdditions.removeAll(pendingRemovals);
+        if (!recentAdditions.isEmpty()) {
+            content.addView(Ui.text(this, "Recent additions", 12, true, Ui.STATUS_GOOD));
         }
-        content.addView(Ui.text(this,
-                siteLabels.isEmpty() ? "No sites" : TextUtils.join(" · ", siteLabels),
-                13, false, Ui.TEXT_SECONDARY));
+        if (!pendingRemovals.isEmpty()) {
+            content.addView(Ui.text(this, "Removals planned", 12, true, Ui.ACCENT));
+        }
 
         Button edit = compactButton("Edit sites");
         edit.setOnClickListener(view -> startActivity(
@@ -183,6 +167,7 @@ public final class RuleListActivity extends Activity {
             List<String> packages = new ArrayList<>(NativeBlockPolicy.getPackages(this, mode));
             packages.sort(String::compareToIgnoreCase);
             Set<String> pendingRemovals = NativeBlockPolicy.pendingRemovals(this, mode);
+            Set<String> recentAdditions = NativeBlockPolicy.recentAdditions(this, mode);
 
             if (packages.isEmpty()) {
                 content.addView(Ui.text(this, "No apps", 13, false, Ui.TEXT_SECONDARY));
@@ -191,7 +176,11 @@ public final class RuleListActivity extends Activity {
                 grid.setColumnCount(4);
                 grid.setPadding(0, dp(8), 0, 0);
                 for (String packageName : packages) {
-                    grid.addView(appCell(packageName, pendingRemovals.contains(packageName)));
+                    grid.addView(appCell(
+                            packageName,
+                            pendingRemovals.contains(packageName),
+                            recentAdditions.contains(packageName)
+                    ));
                 }
                 content.addView(grid);
             }
@@ -240,7 +229,7 @@ public final class RuleListActivity extends Activity {
         }
     }
 
-    private View appCell(String packageName, boolean removalPending) {
+    private View appCell(String packageName, boolean removalPending, boolean recentlyAdded) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER);
@@ -263,6 +252,13 @@ public final class RuleListActivity extends Activity {
 
         if (removalPending) {
             TextView badge = Ui.text(this, "removes 05:00", 10, false, Ui.ACCENT);
+            badge.setGravity(Gravity.CENTER);
+            cell.addView(badge, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+            ));
+        } else if (recentlyAdded) {
+            TextView badge = Ui.text(this, "new", 10, true, Ui.ACCENT);
             badge.setGravity(Gravity.CENTER);
             cell.addView(badge, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,

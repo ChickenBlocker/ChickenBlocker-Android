@@ -1,6 +1,7 @@
 package io.github.chickenblocker.android;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputType;
@@ -44,11 +45,25 @@ public final class RuleSiteEditorActivity extends Activity {
         Button save = button("Save");
         save.setOnClickListener(view -> saveChanges());
         titleRow.addView(save);
+        if (NativeBlockPolicy.hasRevertibleSiteChanges(this)) {
+            Button undo = button("Undo");
+            undo.setOnClickListener(view -> new AlertDialog.Builder(this)
+                    .setTitle("Undo website changes?")
+                    .setMessage("This cancels pending removals and rolls back additions made "
+                            + "during the last hour.")
+                    .setNegativeButton("Keep", null)
+                    .setPositiveButton("Undo", (dialog, which) -> {
+                        NativeBlockPolicy.revertSiteChanges(this);
+                        recreate();
+                    })
+                    .show());
+            titleRow.addView(undo);
+        }
         content.addView(titleRow);
 
         TextView note = Ui.text(this,
-                "Check the sites to block, then Save. Saving requires the active timeout. "
-                        + "Unchecked sites remain blocked until 05:00.",
+                "Additions save immediately. Removing a new site needs no wait; established "
+                        + "sites require the active timeout. All removals happen at 05:00.",
                 14, false, Ui.TEXT_SECONDARY);
         note.setPadding(0, dp(6), 0, dp(14));
         content.addView(note);
@@ -79,7 +94,10 @@ public final class RuleSiteEditorActivity extends Activity {
 
     private void renderSites() {
         sitesList.removeAllViews();
-        Set<String> allSites = new HashSet<>(NativeBlockPolicy.getBlockedSites(this));
+        Set<String> storedSites = NativeBlockPolicy.getBlockedSites(this);
+        Set<String> recentAdditions = NativeBlockPolicy.recentSiteAdditions(this);
+        Set<String> allSites = new HashSet<>(storedSites);
+        allSites.removeAll(pendingRemovalsAtOpen);
         allSites.addAll(selection);
         List<String> sites = new ArrayList<>(allSites);
         sites.sort((left, right) -> {
@@ -96,9 +114,12 @@ public final class RuleSiteEditorActivity extends Activity {
         }
         for (String site : sites) {
             CheckBox checkBox = new CheckBox(this);
-            boolean pendingRemoval = pendingRemovalsAtOpen.contains(site);
-            checkBox.setText(site + (pendingRemoval && !selection.contains(site)
-                    ? "\nRemoval pending for next 05:00" : ""));
+            boolean fresh = recentAdditions.contains(site) || !storedSites.contains(site);
+            checkBox.setText(site + (fresh ? "  |  new" : ""));
+            if (fresh) {
+                checkBox.setTextColor(Ui.STATUS_GOOD);
+                checkBox.setTypeface(checkBox.getTypeface(), android.graphics.Typeface.BOLD);
+            }
             checkBox.setChecked(selection.contains(site));
             checkBox.setOnCheckedChangeListener((button, checked) -> {
                 if (checked) {
@@ -123,14 +144,18 @@ public final class RuleSiteEditorActivity extends Activity {
     }
 
     private void saveChanges() {
-        startActivity(new Intent(this, ActiveWaitActivity.class)
-                .putExtra(ActiveWaitActivity.EXTRA_MODE, NativeBlockPolicy.MODE_WEBSITES)
-                .putExtra(ActiveWaitActivity.EXTRA_BEGIN_WAIT, true)
-                .putExtra(ActiveWaitActivity.EXTRA_SAVE_SITE_CHANGES, true)
-                .putStringArrayListExtra(
-                        ActiveWaitActivity.EXTRA_SELECTED_SITES,
-                        new ArrayList<>(selection)
-                ));
+        if (NativeBlockPolicy.prepareSiteSelection(this, selection)) {
+            startActivity(new Intent(this, ActiveWaitActivity.class)
+                    .putExtra(ActiveWaitActivity.EXTRA_MODE, NativeBlockPolicy.MODE_WEBSITES)
+                    .putExtra(ActiveWaitActivity.EXTRA_BEGIN_WAIT, true)
+                    .putExtra(ActiveWaitActivity.EXTRA_SAVE_SITE_CHANGES, true)
+                    .putStringArrayListExtra(
+                            ActiveWaitActivity.EXTRA_SELECTED_SITES,
+                            new ArrayList<>(selection)
+                    ));
+        } else {
+            Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+        }
         finish();
     }
 

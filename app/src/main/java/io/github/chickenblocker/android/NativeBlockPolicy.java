@@ -268,6 +268,38 @@ final class NativeBlockPolicy {
         rememberRecentSiteAdditions(context, additions);
     }
 
+    static boolean prepareSiteSelection(Context context, Set<String> selection) {
+        Set<String> sites = getBlockedSites(context);
+        Set<String> pending = pendingSiteRemovals(context);
+        Set<String> recent = recentSiteAdditions(context);
+        boolean requiresWait = false;
+        for (String site : sites) {
+            if (!selection.contains(site) && !pending.contains(site) && !recent.contains(site)) {
+                requiresWait = true;
+            }
+        }
+
+        Set<String> additions = new HashSet<>(selection);
+        additions.removeAll(sites);
+        sites.addAll(additions);
+        recent.addAll(additions);
+
+        Set<String> immediateRemovals = new HashSet<>(recent);
+        immediateRemovals.removeAll(selection);
+        sites.removeAll(immediateRemovals);
+        recent.removeAll(immediateRemovals);
+        setBlockedSites(context, sites);
+        for (String site : selection) {
+            cancelPendingSiteRemoval(context, site);
+        }
+        for (String site : immediateRemovals) {
+            cancelPendingSiteRemoval(context, site);
+        }
+        rememberRecentSiteAdditions(context, additions);
+        updateRecentSiteAdditions(context, recent);
+        return requiresWait;
+    }
+
     static void scheduleSiteRemoval(Context context, String site) {
         if (!getBlockedSites(context).contains(site)) {
             return;
@@ -496,6 +528,49 @@ final class NativeBlockPolicy {
         rememberRecentAdditions(context, mode, additions);
     }
 
+    static boolean preparePackageSelection(Context context, String mode, Set<String> selection) {
+        Set<String> packages = getPackages(context, mode);
+        Set<String> pending = pendingRemovals(context, mode);
+        Set<String> recent = recentAdditions(context, mode);
+        boolean requiresWait = false;
+        for (String packageName : packages) {
+            if (!selection.contains(packageName)
+                    && !pending.contains(packageName)
+                    && !recent.contains(packageName)) {
+                requiresWait = true;
+            }
+        }
+
+        Set<String> additions = new HashSet<>(selection);
+        additions.removeAll(packages);
+        packages.addAll(additions);
+        recent.addAll(additions);
+
+        Set<String> immediateRemovals = new HashSet<>(recent);
+        immediateRemovals.removeAll(selection);
+        packages.removeAll(immediateRemovals);
+        recent.removeAll(immediateRemovals);
+        setPackages(context, mode, packages);
+        for (String packageName : selection) {
+            cancelPendingRemoval(context, mode, packageName);
+        }
+        for (String packageName : immediateRemovals) {
+            cancelPendingRemoval(context, mode, packageName);
+        }
+        for (String packageName : additions) {
+            for (String otherMode : packageRuleModes(context)) {
+                if (!otherMode.equals(mode)
+                        && isDirectPackageRule(context, otherMode)
+                        && getPackages(context, otherMode).contains(packageName)) {
+                    schedulePackageRemoval(context, otherMode, packageName);
+                }
+            }
+        }
+        rememberRecentAdditions(context, mode, additions);
+        updateRecentAdditions(context, mode, recent);
+        return requiresWait;
+    }
+
     static void schedulePackageRemoval(Context context, String mode, String packageName) {
         if (!getPackages(context, mode).contains(packageName)) {
             return;
@@ -541,43 +616,39 @@ final class NativeBlockPolicy {
         return preferences(context).getLong(PENDING_EFFECTIVE_PREFIX + mode, 0);
     }
 
-    static boolean hasRevertibleChanges(Context context) {
-        if (!pendingRuleDeletions(context).isEmpty()
-                || !pendingSiteRemovals(context).isEmpty()
-                || !recentSiteAdditions(context).isEmpty()) {
-            return true;
-        }
-        for (String mode : packageRuleModes(context)) {
-            if (!pendingRemovals(context, mode).isEmpty()
-                    || !recentAdditions(context, mode).isEmpty()) {
-                return true;
-            }
-        }
-        return false;
+    static boolean hasRevertiblePackageChanges(Context context, String mode) {
+        return !pendingRemovals(context, mode).isEmpty()
+                || !recentAdditions(context, mode).isEmpty();
     }
 
-    static void revertPendingChanges(Context context) {
+    static void revertPackageChanges(Context context, String mode) {
         SharedPreferences preferences = preferences(context);
+        Set<String> packages = rawPackages(context, mode);
+        packages.removeAll(recentAdditions(context, mode));
+        preferences.edit()
+                .putStringSet(PACKAGES_PREFIX + mode, packages)
+                .remove(PENDING_REMOVALS_PREFIX + mode)
+                .remove(PENDING_EFFECTIVE_PREFIX + mode)
+                .remove(RECENT_ADDITIONS_PREFIX + mode)
+                .remove(RECENT_ADDITIONS_EXPIRY_PREFIX + mode)
+                .apply();
+    }
+
+    static boolean hasRevertibleSiteChanges(Context context) {
+        return !pendingSiteRemovals(context).isEmpty()
+                || !recentSiteAdditions(context).isEmpty();
+    }
+
+    static void revertSiteChanges(Context context) {
         Set<String> sites = getBlockedSites(context);
         sites.removeAll(recentSiteAdditions(context));
-        SharedPreferences.Editor editor = preferences.edit()
-                .remove(PENDING_RULE_DELETIONS)
-                .remove(PENDING_RULE_DELETIONS_EFFECTIVE)
+        preferences(context).edit()
+                .putStringSet(BLOCKED_SITES, sites)
                 .remove(PENDING_SITE_REMOVALS)
                 .remove(PENDING_SITE_REMOVALS_EFFECTIVE)
                 .remove(RECENT_SITE_ADDITIONS)
                 .remove(RECENT_SITE_ADDITIONS_EXPIRY)
-                .putStringSet(BLOCKED_SITES, sites);
-        for (String mode : packageRuleModes(context)) {
-            Set<String> packages = rawPackages(context, mode);
-            packages.removeAll(recentAdditions(context, mode));
-            editor.putStringSet(PACKAGES_PREFIX + mode, packages)
-                    .remove(PENDING_REMOVALS_PREFIX + mode)
-                    .remove(PENDING_EFFECTIVE_PREFIX + mode)
-                    .remove(RECENT_ADDITIONS_PREFIX + mode)
-                    .remove(RECENT_ADDITIONS_EXPIRY_PREFIX + mode);
-        }
-        editor.apply();
+                .apply();
     }
 
     static String ruleTitle(Context context, String mode) {
@@ -902,7 +973,7 @@ final class NativeBlockPolicy {
                 .apply();
     }
 
-    private static Set<String> recentAdditions(Context context, String mode) {
+    static Set<String> recentAdditions(Context context, String mode) {
         SharedPreferences preferences = preferences(context);
         long expiry = preferences.getLong(RECENT_ADDITIONS_EXPIRY_PREFIX + mode, 0);
         if (expiry <= System.currentTimeMillis()) {
@@ -919,6 +990,17 @@ final class NativeBlockPolicy {
                 Set.of()
         );
         return stored == null ? new HashSet<>() : new HashSet<>(stored);
+    }
+
+    private static void updateRecentAdditions(Context context, String mode, Set<String> recent) {
+        SharedPreferences.Editor editor = preferences(context).edit();
+        if (recent.isEmpty()) {
+            editor.remove(RECENT_ADDITIONS_PREFIX + mode)
+                    .remove(RECENT_ADDITIONS_EXPIRY_PREFIX + mode);
+        } else {
+            editor.putStringSet(RECENT_ADDITIONS_PREFIX + mode, recent);
+        }
+        editor.apply();
     }
 
     private static void applyPendingSiteRemovals(Context context) {
@@ -958,7 +1040,7 @@ final class NativeBlockPolicy {
                 .apply();
     }
 
-    private static Set<String> recentSiteAdditions(Context context) {
+    static Set<String> recentSiteAdditions(Context context) {
         SharedPreferences preferences = preferences(context);
         long expiry = preferences.getLong(RECENT_SITE_ADDITIONS_EXPIRY, 0);
         if (expiry <= System.currentTimeMillis()) {
@@ -972,6 +1054,17 @@ final class NativeBlockPolicy {
         }
         Set<String> stored = preferences.getStringSet(RECENT_SITE_ADDITIONS, Set.of());
         return stored == null ? new HashSet<>() : new HashSet<>(stored);
+    }
+
+    private static void updateRecentSiteAdditions(Context context, Set<String> recent) {
+        SharedPreferences.Editor editor = preferences(context).edit();
+        if (recent.isEmpty()) {
+            editor.remove(RECENT_SITE_ADDITIONS)
+                    .remove(RECENT_SITE_ADDITIONS_EXPIRY);
+        } else {
+            editor.putStringSet(RECENT_SITE_ADDITIONS, recent);
+        }
+        editor.apply();
     }
 
     private static long nextDayStartMillis() {
