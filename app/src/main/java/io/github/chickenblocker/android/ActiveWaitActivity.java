@@ -16,12 +16,18 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.HashSet;
 
 public final class ActiveWaitActivity extends Activity {
     static final String EXTRA_MODE = "mode";
     static final String EXTRA_TARGET_PACKAGE = "target_package";
     static final String EXTRA_PAUSE_DURATION_MILLIS = "pause_duration_millis";
     static final String EXTRA_BEGIN_WAIT = "begin_wait";
+    static final String EXTRA_SAVE_PACKAGE_CHANGES = "save_package_changes";
+    static final String EXTRA_SELECTED_PACKAGES = "selected_packages";
+    static final String EXTRA_SAVE_SITE_CHANGES = "save_site_changes";
+    static final String EXTRA_SELECTED_SITES = "selected_sites";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = this::renderCountdown;
@@ -31,6 +37,10 @@ public final class ActiveWaitActivity extends Activity {
     private long pauseDurationMillis;
     private long requiredWaitDurationMillis;
     private boolean beginWait;
+    private boolean savePackageChanges;
+    private boolean saveSiteChanges;
+    private ArrayList<String> selectedPackages;
+    private ArrayList<String> selectedSites;
     private boolean completed;
     private boolean screenReceiverRegistered;
     private TextView countdown;
@@ -55,8 +65,14 @@ public final class ActiveWaitActivity extends Activity {
         targetPackage = getIntent().getStringExtra(EXTRA_TARGET_PACKAGE);
         pauseDurationMillis = getIntent().getLongExtra(EXTRA_PAUSE_DURATION_MILLIS, 0);
         beginWait = getIntent().getBooleanExtra(EXTRA_BEGIN_WAIT, false);
+        savePackageChanges = getIntent().getBooleanExtra(EXTRA_SAVE_PACKAGE_CHANGES, false);
+        selectedPackages = getIntent().getStringArrayListExtra(EXTRA_SELECTED_PACKAGES);
+        saveSiteChanges = getIntent().getBooleanExtra(EXTRA_SAVE_SITE_CHANGES, false);
+        selectedSites = getIntent().getStringArrayListExtra(EXTRA_SELECTED_SITES);
         requiredWaitDurationMillis = NativeBlockPolicy.waitDurationMillis(this, mode);
-        if (pauseDurationMillis > 0 && LocalTime.now().getHour() >= 22) {
+        if (savePackageChanges || saveSiteChanges) {
+            requiredWaitDurationMillis *= 2;
+        } else if (pauseDurationMillis > 0 && LocalTime.now().getHour() >= 22) {
             requiredWaitDurationMillis *= 2;
         }
         buildUi();
@@ -95,14 +111,17 @@ public final class ActiveWaitActivity extends Activity {
         layout.setBackgroundColor(Ui.BACKGROUND);
 
         TextView eyebrow = text(
-                !beginWait ? "BLOCKED" : pauseDurationMillis > 0 ? "PAUSING" : "UNLOCKING",
+                !beginWait ? "BLOCKED"
+                        : savePackageChanges || saveSiteChanges ? "SAVING"
+                        : pauseDurationMillis > 0 ? "PAUSING" : "UNLOCKING",
                 13,
                 true,
                 Ui.ACCENT
         );
         layout.addView(eyebrow);
 
-        String title = (pauseDurationMillis > 0 ? "Pause " : "")
+        String title = (savePackageChanges || saveSiteChanges
+                ? "Save " : pauseDurationMillis > 0 ? "Pause " : "")
                 + NativeBlockPolicy.ruleTitle(this, mode);
         TextView heading = text(title, 30, true, Ui.TEXT_PRIMARY);
         heading.setPadding(0, dp(16), 0, dp(18));
@@ -113,6 +132,9 @@ public final class ActiveWaitActivity extends Activity {
         String explanationText;
         if (!beginWait) {
             explanationText = "Blocked by ChickenBlocker.";
+        } else if (savePackageChanges || saveSiteChanges) {
+            explanationText = "Keep this screen open for " + waitMinutes
+                    + " minutes to save these changes.";
         } else if (pauseDurationMillis > 0) {
             explanationText = "Keep this screen open for " + waitMinutes
                     + " minutes to pause the rule for "
@@ -182,7 +204,18 @@ public final class ActiveWaitActivity extends Activity {
         long remaining = waitDurationMillis() - elapsed;
         if (remaining <= 0) {
             completed = true;
-            if (pauseDurationMillis > 0) {
+            if (savePackageChanges) {
+                NativeBlockPolicy.applyPackageSelection(
+                        this,
+                        mode,
+                        selectedPackages == null ? new HashSet<>() : new HashSet<>(selectedPackages)
+                );
+            } else if (saveSiteChanges) {
+                NativeBlockPolicy.applySiteSelection(
+                        this,
+                        selectedSites == null ? new HashSet<>() : new HashSet<>(selectedSites)
+                );
+            } else if (pauseDurationMillis > 0) {
                 NativeBlockPolicy.pauseRule(this, mode, pauseDurationMillis);
             } else {
                 NativeBlockPolicy.grantAccess(this, mode);
@@ -198,7 +231,7 @@ public final class ActiveWaitActivity extends Activity {
     private void openGrantedTarget() {
         handler.removeCallbacks(tick);
         Intent destination = null;
-        if (pauseDurationMillis > 0) {
+        if (savePackageChanges || saveSiteChanges || pauseDurationMillis > 0) {
             destination = new Intent(this, RuleListActivity.class);
         } else if (!NativeBlockPolicy.MODE_SETTINGS.equals(mode) && targetPackage != null) {
             destination = getPackageManager().getLaunchIntentForPackage(targetPackage);

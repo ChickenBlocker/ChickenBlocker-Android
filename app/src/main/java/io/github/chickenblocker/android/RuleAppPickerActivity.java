@@ -1,7 +1,6 @@
 package io.github.chickenblocker.android;
 
 import android.app.Activity;
-import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
@@ -32,7 +31,6 @@ public final class RuleAppPickerActivity extends Activity {
     private LinearLayout content;
     private LinearLayout appsList;
     private Map<String, String> launchableApps;
-    private Set<String> initialChecked;
     private Set<String> pendingRemovalsAtOpen;
     private final Set<String> selection = new HashSet<>();
     private String query = "";
@@ -48,7 +46,7 @@ public final class RuleAppPickerActivity extends Activity {
         launchableApps = launchableApps();
         Set<String> stored = NativeBlockPolicy.getPackages(this, mode);
         pendingRemovalsAtOpen = NativeBlockPolicy.pendingRemovals(this, mode);
-        initialChecked = new HashSet<>(stored);
+        Set<String> initialChecked = new HashSet<>(stored);
         initialChecked.removeAll(pendingRemovalsAtOpen);
         selection.addAll(initialChecked);
 
@@ -153,7 +151,16 @@ public final class RuleAppPickerActivity extends Activity {
         appsList.addView(installedHeading);
 
         boolean anyInstalled = false;
-        for (Map.Entry<String, String> app : launchableApps.entrySet()) {
+        List<Map.Entry<String, String>> installed = new ArrayList<>(launchableApps.entrySet());
+        installed.sort((left, right) -> {
+            boolean leftSelected = selection.contains(left.getKey());
+            boolean rightSelected = selection.contains(right.getKey());
+            if (leftSelected != rightSelected) {
+                return leftSelected ? -1 : 1;
+            }
+            return String.CASE_INSENSITIVE_ORDER.compare(left.getValue(), right.getValue());
+        });
+        for (Map.Entry<String, String> app : installed) {
             String packageName = app.getKey();
             if (!matchesQuery(app.getValue(), packageName)) {
                 continue;
@@ -230,41 +237,15 @@ public final class RuleAppPickerActivity extends Activity {
     }
 
     private void saveChanges() {
-        PackageManager packageManager = getPackageManager();
-        for (String packageName : selection) {
-            if (getPackageName().equals(packageName)) {
-                continue;
-            }
-            NativeBlockPolicy.addPackage(this, mode, packageName);
-            for (String otherMode : NativeBlockPolicy.packageRuleModes(this)) {
-                if (!otherMode.equals(mode)
-                        && NativeBlockPolicy.isDirectPackageRule(this, otherMode)
-                        && NativeBlockPolicy.getPackages(this, otherMode).contains(packageName)) {
-                    NativeBlockPolicy.schedulePackageRemoval(this, otherMode, packageName);
-                }
-            }
-        }
-        for (String packageName : initialChecked) {
-            if (selection.contains(packageName)) {
-                continue;
-            }
-            if (isInstalled(packageManager, packageName)) {
-                NativeBlockPolicy.schedulePackageRemoval(this, mode, packageName);
-            } else {
-                NativeBlockPolicy.removePackageNow(this, mode, packageName);
-            }
-        }
-        Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+        startActivity(new android.content.Intent(this, ActiveWaitActivity.class)
+                .putExtra(ActiveWaitActivity.EXTRA_MODE, mode)
+                .putExtra(ActiveWaitActivity.EXTRA_BEGIN_WAIT, true)
+                .putExtra(ActiveWaitActivity.EXTRA_SAVE_PACKAGE_CHANGES, true)
+                .putStringArrayListExtra(
+                        ActiveWaitActivity.EXTRA_SELECTED_PACKAGES,
+                        new ArrayList<>(selection)
+                ));
         finish();
-    }
-
-    private boolean isInstalled(PackageManager packageManager, String packageName) {
-        try {
-            packageManager.getApplicationInfo(packageName, 0);
-            return true;
-        } catch (PackageManager.NameNotFoundException ignored) {
-            return false;
-        }
     }
 
     private Map<String, String> launchableApps() {

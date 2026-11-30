@@ -45,6 +45,8 @@ final class NativeBlockPolicy {
     private static final String PACKAGES_PREFIX = "packages_";
     private static final String PENDING_REMOVALS_PREFIX = "pending_removals_";
     private static final String PENDING_EFFECTIVE_PREFIX = "pending_effective_";
+    private static final String RECENT_ADDITIONS_PREFIX = "recent_additions_";
+    private static final String RECENT_ADDITIONS_EXPIRY_PREFIX = "recent_additions_expiry_";
     private static final String WALL_DEADLINE_PREFIX = "wall_deadline_";
     private static final String ELAPSED_DEADLINE_PREFIX = "elapsed_deadline_";
     private static final String BOOT_COUNT_PREFIX = "boot_count_";
@@ -57,6 +59,11 @@ final class NativeBlockPolicy {
             "pending_rule_deletions_effective";
     private static final String PAUSED_UNTIL_PREFIX = "paused_until_";
     private static final String BLOCKED_SITES = "blocked_sites";
+    private static final String PENDING_SITE_REMOVALS = "pending_site_removals";
+    private static final String PENDING_SITE_REMOVALS_EFFECTIVE =
+            "pending_site_removals_effective";
+    private static final String RECENT_SITE_ADDITIONS = "recent_site_additions";
+    private static final String RECENT_SITE_ADDITIONS_EXPIRY = "recent_site_additions_expiry";
     private static final String BROWSER_MIGRATION_DONE = "browser_rule_migration_1";
     private static final String FFUPDATER_MIGRATION_DONE = "ffupdater_rule_migration_1";
     private static final String FFUPDATER_PACKAGE = "de.marmaro.krt.ffupdater";
@@ -220,6 +227,7 @@ final class NativeBlockPolicy {
     }
 
     static Set<String> getBlockedSites(Context context) {
+        applyPendingSiteRemovals(context);
         SharedPreferences preferences = preferences(context);
         if (!preferences.contains(BLOCKED_SITES)) {
             return new HashSet<>(configuredRule(context, MODE_WEBSITES).targets);
@@ -232,10 +240,72 @@ final class NativeBlockPolicy {
         return new HashSet<>(configuredRule(context, MODE_PICTURE_IN_PICTURE).targets);
     }
 
-    static void setBlockedSites(Context context, Set<String> sites) {
+    private static void setBlockedSites(Context context, Set<String> sites) {
         preferences(context).edit()
                 .putStringSet(BLOCKED_SITES, new HashSet<>(sites))
                 .apply();
+    }
+
+    static void addBlockedSite(Context context, String site) {
+        Set<String> sites = getBlockedSites(context);
+        sites.add(site);
+        setBlockedSites(context, sites);
+        cancelPendingSiteRemoval(context, site);
+    }
+
+    static void applySiteSelection(Context context, Set<String> selection) {
+        Set<String> sites = getBlockedSites(context);
+        Set<String> additions = new HashSet<>(selection);
+        additions.removeAll(sites);
+        for (String site : selection) {
+            addBlockedSite(context, site);
+        }
+        for (String site : sites) {
+            if (!selection.contains(site)) {
+                scheduleSiteRemoval(context, site);
+            }
+        }
+        rememberRecentSiteAdditions(context, additions);
+    }
+
+    static void scheduleSiteRemoval(Context context, String site) {
+        if (!getBlockedSites(context).contains(site)) {
+            return;
+        }
+        Set<String> pending = pendingSiteRemovals(context);
+        pending.add(site);
+        long existingEffectiveAt = preferences(context).getLong(
+                PENDING_SITE_REMOVALS_EFFECTIVE,
+                0
+        );
+        long effectiveAt = existingEffectiveAt > System.currentTimeMillis()
+                ? existingEffectiveAt : nextDayStartMillis();
+        preferences(context).edit()
+                .putStringSet(PENDING_SITE_REMOVALS, pending)
+                .putLong(PENDING_SITE_REMOVALS_EFFECTIVE, effectiveAt)
+                .apply();
+    }
+
+    static void cancelPendingSiteRemoval(Context context, String site) {
+        Set<String> pending = pendingSiteRemovals(context);
+        if (!pending.remove(site)) {
+            return;
+        }
+        SharedPreferences.Editor editor = preferences(context).edit()
+                .putStringSet(PENDING_SITE_REMOVALS, pending);
+        if (pending.isEmpty()) {
+            editor.remove(PENDING_SITE_REMOVALS_EFFECTIVE);
+        }
+        editor.apply();
+    }
+
+    static Set<String> pendingSiteRemovals(Context context) {
+        applyPendingSiteRemovals(context);
+        Set<String> pending = preferences(context).getStringSet(
+                PENDING_SITE_REMOVALS,
+                Set.of()
+        );
+        return pending == null ? new HashSet<>() : new HashSet<>(pending);
     }
 
     static String exportConfigJson(Context context) {
@@ -404,6 +474,28 @@ final class NativeBlockPolicy {
         cancelPendingRemoval(context, mode, packageName);
     }
 
+    static void applyPackageSelection(Context context, String mode, Set<String> selection) {
+        Set<String> packages = getPackages(context, mode);
+        Set<String> additions = new HashSet<>(selection);
+        additions.removeAll(packages);
+        for (String packageName : selection) {
+            addPackage(context, mode, packageName);
+            for (String otherMode : packageRuleModes(context)) {
+                if (!otherMode.equals(mode)
+                        && isDirectPackageRule(context, otherMode)
+                        && getPackages(context, otherMode).contains(packageName)) {
+                    schedulePackageRemoval(context, otherMode, packageName);
+                }
+            }
+        }
+        for (String packageName : packages) {
+            if (!selection.contains(packageName)) {
+                schedulePackageRemoval(context, mode, packageName);
+            }
+        }
+        rememberRecentAdditions(context, mode, additions);
+    }
+
     static void schedulePackageRemoval(Context context, String mode, String packageName) {
         if (!getPackages(context, mode).contains(packageName)) {
             return;
@@ -435,14 +527,6 @@ final class NativeBlockPolicy {
         editor.apply();
     }
 
-    static void removePackageNow(Context context, String mode, String packageName) {
-        Set<String> packages = rawPackages(context, mode);
-        if (packages.remove(packageName)) {
-            setPackages(context, mode, packages);
-        }
-        cancelPendingRemoval(context, mode, packageName);
-    }
-
     static Set<String> pendingRemovals(Context context, String mode) {
         applyPendingRemovals(context, mode);
         Set<String> pending = preferences(context).getStringSet(
@@ -455,6 +539,45 @@ final class NativeBlockPolicy {
     static long pendingEffectiveAt(Context context, String mode) {
         applyPendingRemovals(context, mode);
         return preferences(context).getLong(PENDING_EFFECTIVE_PREFIX + mode, 0);
+    }
+
+    static boolean hasRevertibleChanges(Context context) {
+        if (!pendingRuleDeletions(context).isEmpty()
+                || !pendingSiteRemovals(context).isEmpty()
+                || !recentSiteAdditions(context).isEmpty()) {
+            return true;
+        }
+        for (String mode : packageRuleModes(context)) {
+            if (!pendingRemovals(context, mode).isEmpty()
+                    || !recentAdditions(context, mode).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static void revertPendingChanges(Context context) {
+        SharedPreferences preferences = preferences(context);
+        Set<String> sites = getBlockedSites(context);
+        sites.removeAll(recentSiteAdditions(context));
+        SharedPreferences.Editor editor = preferences.edit()
+                .remove(PENDING_RULE_DELETIONS)
+                .remove(PENDING_RULE_DELETIONS_EFFECTIVE)
+                .remove(PENDING_SITE_REMOVALS)
+                .remove(PENDING_SITE_REMOVALS_EFFECTIVE)
+                .remove(RECENT_SITE_ADDITIONS)
+                .remove(RECENT_SITE_ADDITIONS_EXPIRY)
+                .putStringSet(BLOCKED_SITES, sites);
+        for (String mode : packageRuleModes(context)) {
+            Set<String> packages = rawPackages(context, mode);
+            packages.removeAll(recentAdditions(context, mode));
+            editor.putStringSet(PACKAGES_PREFIX + mode, packages)
+                    .remove(PENDING_REMOVALS_PREFIX + mode)
+                    .remove(PENDING_EFFECTIVE_PREFIX + mode)
+                    .remove(RECENT_ADDITIONS_PREFIX + mode)
+                    .remove(RECENT_ADDITIONS_EXPIRY_PREFIX + mode);
+        }
+        editor.apply();
     }
 
     static String ruleTitle(Context context, String mode) {
@@ -762,10 +885,99 @@ final class NativeBlockPolicy {
                 .apply();
     }
 
+    private static void rememberRecentAdditions(
+            Context context,
+            String mode,
+            Set<String> additions
+    ) {
+        if (additions.isEmpty()) {
+            return;
+        }
+        Set<String> recent = recentAdditions(context, mode);
+        recent.addAll(additions);
+        preferences(context).edit()
+                .putStringSet(RECENT_ADDITIONS_PREFIX + mode, recent)
+                .putLong(RECENT_ADDITIONS_EXPIRY_PREFIX + mode,
+                        System.currentTimeMillis() + 60 * MINUTE)
+                .apply();
+    }
+
+    private static Set<String> recentAdditions(Context context, String mode) {
+        SharedPreferences preferences = preferences(context);
+        long expiry = preferences.getLong(RECENT_ADDITIONS_EXPIRY_PREFIX + mode, 0);
+        if (expiry <= System.currentTimeMillis()) {
+            if (expiry != 0) {
+                preferences.edit()
+                        .remove(RECENT_ADDITIONS_PREFIX + mode)
+                        .remove(RECENT_ADDITIONS_EXPIRY_PREFIX + mode)
+                        .apply();
+            }
+            return new HashSet<>();
+        }
+        Set<String> stored = preferences.getStringSet(
+                RECENT_ADDITIONS_PREFIX + mode,
+                Set.of()
+        );
+        return stored == null ? new HashSet<>() : new HashSet<>(stored);
+    }
+
+    private static void applyPendingSiteRemovals(Context context) {
+        SharedPreferences preferences = preferences(context);
+        long effectiveAt = preferences.getLong(PENDING_SITE_REMOVALS_EFFECTIVE, 0);
+        if (effectiveAt == 0 || System.currentTimeMillis() < effectiveAt) {
+            return;
+        }
+        Set<String> sites;
+        if (preferences.contains(BLOCKED_SITES)) {
+            Set<String> stored = preferences.getStringSet(BLOCKED_SITES, Set.of());
+            sites = stored == null ? new HashSet<>() : new HashSet<>(stored);
+        } else {
+            sites = new HashSet<>(configuredRule(context, MODE_WEBSITES).targets);
+        }
+        Set<String> pending = preferences.getStringSet(PENDING_SITE_REMOVALS, Set.of());
+        if (pending != null) {
+            sites.removeAll(pending);
+        }
+        preferences.edit()
+                .putStringSet(BLOCKED_SITES, sites)
+                .remove(PENDING_SITE_REMOVALS)
+                .remove(PENDING_SITE_REMOVALS_EFFECTIVE)
+                .apply();
+    }
+
+    private static void rememberRecentSiteAdditions(Context context, Set<String> additions) {
+        if (additions.isEmpty()) {
+            return;
+        }
+        Set<String> recent = recentSiteAdditions(context);
+        recent.addAll(additions);
+        preferences(context).edit()
+                .putStringSet(RECENT_SITE_ADDITIONS, recent)
+                .putLong(RECENT_SITE_ADDITIONS_EXPIRY,
+                        System.currentTimeMillis() + 60 * MINUTE)
+                .apply();
+    }
+
+    private static Set<String> recentSiteAdditions(Context context) {
+        SharedPreferences preferences = preferences(context);
+        long expiry = preferences.getLong(RECENT_SITE_ADDITIONS_EXPIRY, 0);
+        if (expiry <= System.currentTimeMillis()) {
+            if (expiry != 0) {
+                preferences.edit()
+                        .remove(RECENT_SITE_ADDITIONS)
+                        .remove(RECENT_SITE_ADDITIONS_EXPIRY)
+                        .apply();
+            }
+            return new HashSet<>();
+        }
+        Set<String> stored = preferences.getStringSet(RECENT_SITE_ADDITIONS, Set.of());
+        return stored == null ? new HashSet<>() : new HashSet<>(stored);
+    }
+
     private static long nextDayStartMillis() {
         ZonedDateTime now = ZonedDateTime.now();
         ZonedDateTime nextStart = now.withHour(5).withMinute(0).withSecond(0).withNano(0);
-        if (!nextStart.isAfter(now)) {
+        if (now.getHour() < 5 || !nextStart.isAfter(now)) {
             nextStart = nextStart.plusDays(1);
         }
         return nextStart.toInstant().toEpochMilli();

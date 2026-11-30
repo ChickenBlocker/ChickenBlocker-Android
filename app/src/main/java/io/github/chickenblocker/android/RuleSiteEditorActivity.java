@@ -1,10 +1,12 @@
 package io.github.chickenblocker.android;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -12,14 +14,23 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 public final class RuleSiteEditorActivity extends Activity {
+    private final Set<String> selection = new HashSet<>();
+    private Set<String> pendingRemovalsAtOpen;
+    private LinearLayout sitesList;
+    private EditText siteInput;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Set<String> stored = NativeBlockPolicy.getBlockedSites(this);
+        pendingRemovalsAtOpen = NativeBlockPolicy.pendingSiteRemovals(this);
+        selection.addAll(stored);
+        selection.removeAll(pendingRemovalsAtOpen);
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -30,57 +41,106 @@ public final class RuleSiteEditorActivity extends Activity {
         TextView title = Ui.text(this, "Edit No no sites", 28, true, Ui.TEXT_PRIMARY);
         titleRow.addView(title, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button save = new Button(this);
-        save.setText("Save");
-        save.setAllCaps(false);
+        Button save = button("Save");
+        save.setOnClickListener(view -> saveChanges());
         titleRow.addView(save);
         content.addView(titleRow);
 
         TextView note = Ui.text(this,
-                "Enter host or wildcard patterns separated by spaces or new lines. "
-                        + "Plain hosts also match their "
-                        + "subdomains. Examples: example.com or *.example.net",
+                "Check the sites to block, then Save. Saving requires the active timeout. "
+                        + "Unchecked sites remain blocked until 05:00.",
                 14, false, Ui.TEXT_SECONDARY);
         note.setPadding(0, dp(6), 0, dp(14));
         content.addView(note);
 
-        EditText sites = new EditText(this);
-        sites.setGravity(Gravity.TOP | Gravity.START);
-        sites.setHint("example.com\n*.example.net");
-        sites.setInputType(InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                | InputType.TYPE_TEXT_VARIATION_URI);
-        sites.setMinLines(12);
-        List<String> current = new ArrayList<>(NativeBlockPolicy.getBlockedSites(this));
-        current.sort(String::compareToIgnoreCase);
-        sites.setText(String.join("\n", current));
-        content.addView(sites, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout addRow = new LinearLayout(this);
+        addRow.setGravity(Gravity.CENTER_VERTICAL);
+        siteInput = new EditText(this);
+        siteInput.setHint("example.com or *.example.net");
+        siteInput.setSingleLine(true);
+        siteInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        addRow.addView(siteInput, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Button add = button("Add");
+        add.setOnClickListener(view -> addSite());
+        addRow.addView(add);
+        content.addView(addRow);
 
-        save.setOnClickListener(view -> saveSites(sites.getText().toString()));
+        sitesList = new LinearLayout(this);
+        sitesList.setOrientation(LinearLayout.VERTICAL);
+        sitesList.setPadding(0, dp(18), 0, 0);
+        content.addView(sitesList);
+        renderSites();
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
         setContentView(Ui.screenRoot(this, scroll, Ui.TAB_BLOCKS));
     }
 
-    private void saveSites(String text) {
-        Set<String> normalized = new LinkedHashSet<>();
-        for (String token : text.split("\\s+")) {
-            if (token.isEmpty()) {
-                continue;
+    private void renderSites() {
+        sitesList.removeAllViews();
+        Set<String> allSites = new HashSet<>(NativeBlockPolicy.getBlockedSites(this));
+        allSites.addAll(selection);
+        List<String> sites = new ArrayList<>(allSites);
+        sites.sort((left, right) -> {
+            boolean leftSelected = selection.contains(left);
+            boolean rightSelected = selection.contains(right);
+            if (leftSelected != rightSelected) {
+                return leftSelected ? -1 : 1;
             }
-            String site = NativeBlockPolicy.normalizeSitePattern(token);
-            if (site == null) {
-                Toast.makeText(this, "Invalid site: " + token, Toast.LENGTH_SHORT).show();
-                return;
-            }
-            normalized.add(site);
+            return left.compareToIgnoreCase(right);
+        });
+        if (sites.isEmpty()) {
+            sitesList.addView(Ui.text(this, "No sites", 14, false, Ui.TEXT_SECONDARY));
+            return;
         }
-        NativeBlockPolicy.setBlockedSites(this, normalized);
-        Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+        for (String site : sites) {
+            CheckBox checkBox = new CheckBox(this);
+            boolean pendingRemoval = pendingRemovalsAtOpen.contains(site);
+            checkBox.setText(site + (pendingRemoval && !selection.contains(site)
+                    ? "\nRemoval pending for next 05:00" : ""));
+            checkBox.setChecked(selection.contains(site));
+            checkBox.setOnCheckedChangeListener((button, checked) -> {
+                if (checked) {
+                    selection.add(site);
+                } else {
+                    selection.remove(site);
+                }
+            });
+            sitesList.addView(checkBox);
+        }
+    }
+
+    private void addSite() {
+        String site = NativeBlockPolicy.normalizeSitePattern(siteInput.getText().toString());
+        if (site == null) {
+            Toast.makeText(this, "Enter a valid site", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        selection.add(site);
+        siteInput.setText("");
+        renderSites();
+    }
+
+    private void saveChanges() {
+        startActivity(new Intent(this, ActiveWaitActivity.class)
+                .putExtra(ActiveWaitActivity.EXTRA_MODE, NativeBlockPolicy.MODE_WEBSITES)
+                .putExtra(ActiveWaitActivity.EXTRA_BEGIN_WAIT, true)
+                .putExtra(ActiveWaitActivity.EXTRA_SAVE_SITE_CHANGES, true)
+                .putStringArrayListExtra(
+                        ActiveWaitActivity.EXTRA_SELECTED_SITES,
+                        new ArrayList<>(selection)
+                ));
         finish();
+    }
+
+    private Button button(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        return button;
     }
 
     private int dp(int value) {

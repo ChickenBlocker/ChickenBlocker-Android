@@ -89,6 +89,21 @@ public final class RuleListActivity extends Activity {
         );
         content.addView(status);
 
+        if (NativeBlockPolicy.hasRevertibleChanges(this)) {
+            Button revert = compactButton("Revert planned changes");
+            revert.setOnClickListener(view -> new AlertDialog.Builder(this)
+                    .setTitle("Revert planned changes?")
+                    .setMessage("This cancels pending removals and restores app lists from before "
+                            + "additions made during the last hour.")
+                    .setNegativeButton("Keep", null)
+                    .setPositiveButton("Revert", (dialog, which) -> {
+                        NativeBlockPolicy.revertPendingChanges(this);
+                        render();
+                    })
+                    .show());
+            content.addView(revert);
+        }
+
         List<String> plannedBypasses = NativeBlockPolicy.upcomingOneOffBypasses(this);
         if (!plannedBypasses.isEmpty()) {
             TextView bypassHeading = Ui.text(
@@ -122,8 +137,13 @@ public final class RuleListActivity extends Activity {
 
         List<String> sites = new ArrayList<>(NativeBlockPolicy.getBlockedSites(this));
         sites.sort(String::compareToIgnoreCase);
+        Set<String> pendingRemovals = NativeBlockPolicy.pendingSiteRemovals(this);
+        List<String> siteLabels = new ArrayList<>();
+        for (String site : sites) {
+            siteLabels.add(pendingRemovals.contains(site) ? site + " (removes 05:00)" : site);
+        }
         content.addView(Ui.text(this,
-                sites.isEmpty() ? "No sites" : TextUtils.join(" · ", sites),
+                siteLabels.isEmpty() ? "No sites" : TextUtils.join(" · ", siteLabels),
                 13, false, Ui.TEXT_SECONDARY));
 
         Button edit = compactButton("Edit sites");
@@ -302,6 +322,7 @@ public final class RuleListActivity extends Activity {
     private void showPauseDurationDialog(String mode) {
         long maximum = NativeBlockPolicy.maximumPauseDurationMillis(this, mode);
         int maximumSteps = Math.max(1, (int) (maximum / (5 * 60_000L)));
+        boolean fixedFiveMinutePause = maximum == 5 * 60_000L;
         LinearLayout picker = new LinearLayout(this);
         picker.setOrientation(LinearLayout.VERTICAL);
         picker.setPadding(dp(24), dp(8), dp(24), 0);
@@ -309,8 +330,9 @@ public final class RuleListActivity extends Activity {
         selected.setGravity(Gravity.CENTER);
         picker.addView(selected);
         SeekBar duration = new SeekBar(this);
-        duration.setMax(maximumSteps - 1);
-        duration.setProgress(0);
+        duration.setMax(fixedFiveMinutePause ? 1 : maximumSteps - 1);
+        duration.setProgress(fixedFiveMinutePause ? 1 : 0);
+        duration.setEnabled(!fixedFiveMinutePause);
         duration.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -331,7 +353,8 @@ public final class RuleListActivity extends Activity {
                 .setView(picker)
                 .setPositiveButton("Start pausing", (dialog, which) -> {
                     requestNotificationPermissionIfNeeded();
-                    long selectedDuration = (duration.getProgress() + 1) * 5 * 60_000L;
+                    long selectedDuration = fixedFiveMinutePause
+                            ? maximum : (duration.getProgress() + 1) * 5 * 60_000L;
                     startActivity(new Intent(this, ActiveWaitActivity.class)
                             .putExtra(ActiveWaitActivity.EXTRA_MODE, mode)
                             .putExtra(ActiveWaitActivity.EXTRA_BEGIN_WAIT, true)
