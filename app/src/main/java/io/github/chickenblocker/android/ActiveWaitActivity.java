@@ -15,6 +15,8 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.time.LocalTime;
+
 public final class ActiveWaitActivity extends Activity {
     static final String EXTRA_MODE = "mode";
     static final String EXTRA_TARGET_PACKAGE = "target_package";
@@ -27,6 +29,7 @@ public final class ActiveWaitActivity extends Activity {
     private String targetPackage;
     private long waitStartedAt;
     private long pauseDurationMillis;
+    private long requiredWaitDurationMillis;
     private boolean beginWait;
     private boolean completed;
     private boolean screenReceiverRegistered;
@@ -52,6 +55,10 @@ public final class ActiveWaitActivity extends Activity {
         targetPackage = getIntent().getStringExtra(EXTRA_TARGET_PACKAGE);
         pauseDurationMillis = getIntent().getLongExtra(EXTRA_PAUSE_DURATION_MILLIS, 0);
         beginWait = getIntent().getBooleanExtra(EXTRA_BEGIN_WAIT, false);
+        requiredWaitDurationMillis = NativeBlockPolicy.waitDurationMillis(this, mode);
+        if (pauseDurationMillis > 0 && LocalTime.now().getHour() >= 22) {
+            requiredWaitDurationMillis *= 2;
+        }
         buildUi();
     }
 
@@ -131,7 +138,7 @@ public final class ActiveWaitActivity extends Activity {
         Button cancel = new Button(this);
         cancel.setText(beginWait ? "Cancel" : "OK");
         cancel.setAllCaps(false);
-        cancel.setOnClickListener(view -> finish());
+        cancel.setOnClickListener(view -> dismissScreen());
         LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -148,6 +155,23 @@ public final class ActiveWaitActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT
         ));
         setContentView(root);
+    }
+
+    @Override
+    public void onBackPressed() {
+        dismissScreen();
+    }
+
+    private void dismissScreen() {
+        if (beginWait) {
+            finish();
+            return;
+        }
+        Intent home = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        startActivity(home);
+        finishAndRemoveTask();
     }
 
     private void renderCountdown() {
@@ -223,7 +247,7 @@ public final class ActiveWaitActivity extends Activity {
     }
 
     private long waitDurationMillis() {
-        return NativeBlockPolicy.waitDurationMillis(this, mode);
+        return requiredWaitDurationMillis;
     }
 
     private String formatLongDuration(long durationMillis) {
