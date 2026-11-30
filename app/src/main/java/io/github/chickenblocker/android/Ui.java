@@ -3,6 +3,7 @@ package io.github.chickenblocker.android;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.util.TypedValue;
 import android.graphics.Color;
@@ -49,11 +50,23 @@ final class Ui {
     }
 
     static Drawable appIcon(Context context, String packageName, int sizeDp) {
+        PackageManager packageManager = context.getPackageManager();
         Drawable icon = null;
         try {
-            icon = context.getPackageManager().getApplicationIcon(packageName);
+            icon = packageManager.getApplicationIcon(packageName);
         } catch (PackageManager.NameNotFoundException ignored) {
-            // Fall through to the default icon for uninstalled package IDs.
+            try {
+                ApplicationInfo info = packageManager.getApplicationInfo(
+                        packageName,
+                        PackageManager.MATCH_UNINSTALLED_PACKAGES
+                );
+                icon = info.loadIcon(packageManager);
+            } catch (PackageManager.NameNotFoundException unavailable) {
+                // Fall through to Android's default application icon.
+            }
+        }
+        if (icon == null) {
+            icon = packageManager.getDefaultActivityIcon();
         }
         if (icon == null) {
             icon = context.getDrawable(R.drawable.ic_app_default);

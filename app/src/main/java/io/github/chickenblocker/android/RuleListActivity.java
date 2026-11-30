@@ -3,6 +3,7 @@ package io.github.chickenblocker.android;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.Manifest;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -10,13 +11,12 @@ import android.os.Bundle;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -165,15 +165,21 @@ public final class RuleListActivity extends Activity {
             ));
         } else {
             List<String> packages = new ArrayList<>(NativeBlockPolicy.getPackages(this, mode));
-            packages.sort(String::compareToIgnoreCase);
+            packages.sort((left, right) -> {
+                boolean leftInstalled = isInstalled(left);
+                boolean rightInstalled = isInstalled(right);
+                if (leftInstalled != rightInstalled) {
+                    return leftInstalled ? -1 : 1;
+                }
+                return appLabel(left).compareToIgnoreCase(appLabel(right));
+            });
             Set<String> pendingRemovals = NativeBlockPolicy.pendingRemovals(this, mode);
             Set<String> recentAdditions = NativeBlockPolicy.recentAdditions(this, mode);
 
             if (packages.isEmpty()) {
                 content.addView(Ui.text(this, "No apps", 13, false, Ui.TEXT_SECONDARY));
             } else {
-                GridLayout grid = new GridLayout(this);
-                grid.setColumnCount(4);
+                IconFlowLayout grid = new IconFlowLayout(this);
                 grid.setPadding(0, dp(8), 0, 0);
                 for (String packageName : packages) {
                     grid.addView(appCell(
@@ -236,43 +242,86 @@ public final class RuleListActivity extends Activity {
         cell.setPadding(dp(4), dp(6), dp(4), dp(6));
 
         ImageView icon = new ImageView(this);
-        icon.setImageDrawable(Ui.appIcon(this, packageName, 32));
-        cell.addView(icon, new LinearLayout.LayoutParams(dp(32), dp(32)));
-
-        TextView label = Ui.text(this, appLabel(packageName), 11, false, Ui.TEXT_PRIMARY);
-        label.setGravity(Gravity.CENTER);
-        label.setSingleLine(true);
-        label.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        labelParams.topMargin = dp(4);
-        cell.addView(label, labelParams);
+        icon.setImageDrawable(Ui.appIcon(this, packageName, 24));
+        icon.setContentDescription(appLabel(packageName));
+        cell.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
 
         if (removalPending) {
             TextView badge = Ui.text(this, "removes 05:00", 10, false, Ui.ACCENT);
             badge.setGravity(Gravity.CENTER);
             cell.addView(badge, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
             ));
         } else if (recentlyAdded) {
             TextView badge = Ui.text(this, "new", 10, true, Ui.ACCENT);
             badge.setGravity(Gravity.CENTER);
             cell.addView(badge, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
             ));
         }
 
-        GridLayout.LayoutParams params = new GridLayout.LayoutParams(
-                GridLayout.spec(GridLayout.UNDEFINED),
-                GridLayout.spec(GridLayout.UNDEFINED, 1f)
-        );
-        params.width = 0;
-        cell.setLayoutParams(params);
+        cell.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
         return cell;
+    }
+
+    private static final class IconFlowLayout extends ViewGroup {
+        IconFlowLayout(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int availableWidth = Math.max(0,
+                    MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight());
+            int rowWidth = 0;
+            int rowHeight = 0;
+            int contentWidth = 0;
+            int contentHeight = 0;
+            for (int index = 0; index < getChildCount(); index++) {
+                View child = getChildAt(index);
+                measureChild(child, widthMeasureSpec, heightMeasureSpec);
+                if (rowWidth > 0 && rowWidth + child.getMeasuredWidth() > availableWidth) {
+                    contentWidth = Math.max(contentWidth, rowWidth);
+                    contentHeight += rowHeight;
+                    rowWidth = 0;
+                    rowHeight = 0;
+                }
+                rowWidth += child.getMeasuredWidth();
+                rowHeight = Math.max(rowHeight, child.getMeasuredHeight());
+            }
+            contentWidth = Math.max(contentWidth, rowWidth);
+            contentHeight += rowHeight;
+            setMeasuredDimension(
+                    resolveSize(contentWidth + getPaddingLeft() + getPaddingRight(), widthMeasureSpec),
+                    resolveSize(contentHeight + getPaddingTop() + getPaddingBottom(),
+                            heightMeasureSpec)
+            );
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int availableWidth = right - left - getPaddingLeft() - getPaddingRight();
+            int x = getPaddingLeft();
+            int y = getPaddingTop();
+            int rowHeight = 0;
+            for (int index = 0; index < getChildCount(); index++) {
+                View child = getChildAt(index);
+                if (x > getPaddingLeft()
+                        && x + child.getMeasuredWidth() > getPaddingLeft() + availableWidth) {
+                    x = getPaddingLeft();
+                    y += rowHeight;
+                    rowHeight = 0;
+                }
+                child.layout(x, y, x + child.getMeasuredWidth(), y + child.getMeasuredHeight());
+                x += child.getMeasuredWidth();
+                rowHeight = Math.max(rowHeight, child.getMeasuredHeight());
+            }
+        }
     }
 
     private void showCreateRuleDialog() {
@@ -396,6 +445,15 @@ public final class RuleListActivity extends Activity {
             return getPackageManager().getApplicationLabel(info).toString();
         } catch (PackageManager.NameNotFoundException ignored) {
             return packageName;
+        }
+    }
+
+    private boolean isInstalled(String packageName) {
+        try {
+            getPackageManager().getApplicationInfo(packageName, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return false;
         }
     }
 
