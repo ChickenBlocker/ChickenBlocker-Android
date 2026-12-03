@@ -2,18 +2,29 @@ package io.github.chickenblocker.android;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ResolveInfo;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import java.util.ArrayDeque;
 import java.util.HashSet;
@@ -28,7 +39,11 @@ public final class SettingsGuardService extends AccessibilityService {
     private static final long ACTION_DEBOUNCE_MILLIS = 750;
     private static final long CHANNEL_INSPECTION_DEBOUNCE_MILLIS = 250;
     private static final long PERMANENT_GUARD_SWEEP_MILLIS = 1000;
-    private long lastBackActionAt;
+    private static final int MAX_SETTINGS_BACK_ACTIONS = 20;
+    private static final long SETTINGS_BACK_DELAY_MILLIS = 100;
+    private boolean settingsExitInProgress;
+    private WindowManager protectionWindowManager;
+    private View protectionOverlay;
     private long lastBlockedAppActionAt;
     private long lastTelegramInspectionAt;
     private long lastTelegramBackAt;
@@ -36,6 +51,18 @@ public final class SettingsGuardService extends AccessibilityService {
     private long lastPictureInPictureActionAt;
     private Set<String> browserPackages;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean screenReceiverRegistered;
+    private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            handler.postDelayed(() -> {
+                if (!settingsExitInProgress) {
+                    inspectProtectedWindow();
+                }
+                enforceCurrentBlockedApp();
+            }, 250);
+        }
+    };
     private final Runnable browserExpiryCheck = this::enforceCurrentBlockedApp;
     private final Runnable settingsExpiryCheck = this::inspectProtectedWindow;
     private final Runnable settingsContentCheck = this::inspectProtectedWindow;
@@ -52,6 +79,17 @@ public final class SettingsGuardService extends AccessibilityService {
 
     @Override
     protected void onServiceConnected() {
+        if (!screenReceiverRegistered) {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenStateReceiver, filter);
+            }
+            screenReceiverRegistered = true;
+        }
         handler.removeCallbacks(permanentGuardSweep);
         handler.post(permanentGuardSweep);
     }
@@ -64,6 +102,12 @@ public final class SettingsGuardService extends AccessibilityService {
             return;
         }
         String packageName = event.getPackageName().toString();
+        if (isProtectedAccessibilityEvent(event, packageName)
+                && !NativeBlockPolicy.isOneOffBypassActive(this)
+                && !NativeBlockPolicy.hasSettingsAccess(this)) {
+            requestSettingsWait("Accessibility settings");
+            return;
+        }
         handler.removeCallbacks(browserExpiryCheck);
         handler.removeCallbacks(telegramExpiryCheck);
         inspectPictureInPictureWindows();
@@ -85,6 +129,33 @@ public final class SettingsGuardService extends AccessibilityService {
         inspectBrowserWindow();
     }
 
+    private boolean isProtectedAccessibilityEvent(
+            AccessibilityEvent event,
+            String packageName
+    ) {
+        if (!SETTINGS_PACKAGE.equals(packageName)) {
+            return false;
+        }
+        CharSequence className = event.getClassName();
+        if (className != null
+                && className.toString().toLowerCase(Locale.ROOT)
+                .contains("accessibilitysettingsactivity")) {
+            return true;
+        }
+        for (CharSequence text : event.getText()) {
+            if (text == null) {
+                continue;
+            }
+            String normalized = text.toString().trim().toLowerCase(Locale.ROOT);
+            if ("accessibility".equals(normalized)
+                    || normalized.contains("chickenblocker blocker and settings guard")
+                    || normalized.contains("chickenblocker settings guard")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void inspectProtectedWindow() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || root.getPackageName() == null) {
@@ -104,11 +175,22 @@ public final class SettingsGuardService extends AccessibilityService {
         if (NativeBlockPolicy.isOneOffBypassActive(this)) {
             return;
         }
+        if (page.matchesAccessibilityTree()) {
+            if (NativeBlockPolicy.hasSettingsAccess(this)) {
+                return;
+            }
+            requestSettingsWait("Accessibility settings");
+            return;
+        }
         if (inspectPictureInPictureSettings(page)) {
             return;
         }
         if ((page.matchesAccessibilityPage("chickenblocker settings guard")
                 || page.matchesAccessibilityPage("chickenblocker blocker and settings guard"))
+                || page.matchesAccessibilityStopConfirmation("chickenblocker settings guard")
+                || page.matchesAccessibilityStopConfirmation(
+                        "chickenblocker blocker and settings guard"
+                )
                 || page.matchesAppInfoPage("chickenblocker")
                 || page.matchesUninstallConfirmation("chickenblocker")) {
             if (NativeBlockPolicy.hasSettingsAccess(this)) {
@@ -362,18 +444,17 @@ public final class SettingsGuardService extends AccessibilityService {
 
     private boolean isSettingsSurface(String packageName) {
         return SETTINGS_PACKAGE.equals(packageName)
+                || "com.miui.securitycenter".equals(packageName)
                 || "com.android.permissioncontroller".equals(packageName)
                 || "com.google.android.permissioncontroller".equals(packageName)
                 || packageName.contains("packageinstaller");
     }
 
     private void requestSettingsWait(String matchedRule) {
-        if (blockCurrentPage(matchedRule)) {
-            handler.postDelayed(
-                    () -> openActiveWait(NativeBlockPolicy.MODE_SETTINGS, null),
-                    200
-            );
-        }
+        blockCurrentPage(
+                matchedRule,
+                () -> openActiveWait(NativeBlockPolicy.MODE_SETTINGS, null)
+        );
     }
 
     private void openActiveWait(String mode, String targetPackage) {
@@ -392,14 +473,112 @@ public final class SettingsGuardService extends AccessibilityService {
     }
 
     private boolean blockCurrentPage(String matchedRule) {
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastBackActionAt < ACTION_DEBOUNCE_MILLIS) {
+        return blockCurrentPage(matchedRule, null);
+    }
+
+    private boolean blockCurrentPage(String matchedRule, Runnable afterExit) {
+        showProtectionOverlay();
+        if (settingsExitInProgress) {
             return false;
         }
-        lastBackActionAt = now;
+        settingsExitInProgress = true;
         preferences(this).edit().putString(LAST_MATCH, matchedRule).apply();
-        performGlobalAction(GLOBAL_ACTION_BACK);
+        unwindSettingsTask(0, afterExit);
         return true;
+    }
+
+    private void unwindSettingsTask(int backActions, Runnable afterExit) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || root.getPackageName() == null) {
+            handler.postDelayed(
+                    () -> unwindSettingsTask(backActions, afterExit),
+                    SETTINGS_BACK_DELAY_MILLIS
+            );
+            return;
+        }
+        String rootPackage = root.getPackageName().toString();
+        boolean settingsActive = isSettingsSurface(rootPackage);
+        if (settingsActive) {
+            performGlobalAction(GLOBAL_ACTION_BACK);
+            int nextBackActions = (backActions + 1) % MAX_SETTINGS_BACK_ACTIONS;
+            handler.postDelayed(
+                    () -> unwindSettingsTask(nextBackActions, afterExit),
+                    nextBackActions == 0 ? 500 : SETTINGS_BACK_DELAY_MILLIS
+            );
+            return;
+        }
+        if (!isScreenReady(rootPackage)) {
+            handler.postDelayed(
+                    () -> unwindSettingsTask(backActions, afterExit),
+                    250
+            );
+            return;
+        }
+        settingsExitInProgress = false;
+        hideProtectionOverlay();
+        if (afterExit != null) {
+            afterExit.run();
+        }
+    }
+
+    private void showProtectionOverlay() {
+        if (protectionOverlay != null) {
+            return;
+        }
+        protectionWindowManager = getSystemService(WindowManager.class);
+        if (protectionWindowManager == null) {
+            return;
+        }
+
+        LinearLayout overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setGravity(Gravity.CENTER);
+        overlay.setPadding(48, 48, 48, 48);
+        overlay.setBackgroundColor(Color.rgb(17, 20, 26));
+        overlay.setClickable(true);
+        overlay.setOnTouchListener((view, event) -> true);
+
+        TextView heading = new TextView(this);
+        heading.setText("PROTECTED SETTINGS");
+        heading.setTextColor(Color.WHITE);
+        heading.setTextSize(24);
+        heading.setGravity(Gravity.CENTER);
+        overlay.addView(heading);
+
+        TextView message = new TextView(this);
+        message.setText("Closing this Settings page...");
+        message.setTextColor(Color.LTGRAY);
+        message.setTextSize(16);
+        message.setGravity(Gravity.CENTER);
+        message.setPadding(0, 20, 0, 0);
+        overlay.addView(message);
+
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.OPAQUE
+        );
+        params.gravity = Gravity.TOP | Gravity.START;
+        protectionWindowManager.addView(overlay, params);
+        protectionOverlay = overlay;
+    }
+
+    private void hideProtectionOverlay() {
+        if (protectionOverlay == null || protectionWindowManager == null) {
+            return;
+        }
+        protectionWindowManager.removeView(protectionOverlay);
+        protectionOverlay = null;
+    }
+
+    private boolean isScreenReady(String rootPackage) {
+        PowerManager powerManager = getSystemService(PowerManager.class);
+        return powerManager != null
+                && powerManager.isInteractive()
+                && !"com.android.systemui".equals(rootPackage);
     }
 
     @Override
@@ -414,6 +593,11 @@ public final class SettingsGuardService extends AccessibilityService {
         handler.removeCallbacks(settingsContentCheck);
         handler.removeCallbacks(telegramExpiryCheck);
         handler.removeCallbacks(permanentGuardSweep);
+        hideProtectionOverlay();
+        if (screenReceiverRegistered) {
+            unregisterReceiver(screenStateReceiver);
+            screenReceiverRegistered = false;
+        }
         super.onDestroy();
     }
 
@@ -512,6 +696,20 @@ public final class SettingsGuardService extends AccessibilityService {
             return hasText(targetLabel)
                     && ((hasText("use " + targetLabel) && hasSwitch())
                     || (hasText("accessibility") && checkedControl));
+        }
+
+        boolean matchesAccessibilityTree() {
+            return hasText("accessibility")
+                    && (hasText("downloaded services")
+                    || hasText("more downloaded services")
+                    || hasText("chickenblocker blocker and settings guard")
+                    || hasText("chickenblocker settings guard"));
+        }
+
+        boolean matchesAccessibilityStopConfirmation(String targetLabel) {
+            return hasText("stop " + targetLabel + "?")
+                    && hasText("cancel")
+                    && hasText("ok");
         }
 
         boolean matchesTelegramChannelPage() {

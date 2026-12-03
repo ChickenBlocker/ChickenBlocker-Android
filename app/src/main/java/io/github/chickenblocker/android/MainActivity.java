@@ -59,19 +59,22 @@ public final class MainActivity extends Activity {
             addSection("System protection", controller.isProtectionApplied()
                     ? "Applied" : "Not active");
         }
+        boolean accessibilityEnabled = SettingsGuardService.isServiceEnabled(this);
         addSection(
                 "Accessibility",
-                SettingsGuardService.isServiceEnabled(this)
+                accessibilityEnabled
                         ? "Enabled"
                         : "Disabled · blocking is off"
         );
         addSection("Last blocked page", SettingsGuardService.lastMatch(this));
 
-        Button accessibilitySettings = button("Accessibility settings");
-        accessibilitySettings.setOnClickListener(view -> startActivity(
-                new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        ));
-        content.addView(accessibilitySettings);
+        if (!accessibilityEnabled) {
+            Button accessibilitySettings = button("Accessibility settings");
+            accessibilitySettings.setOnClickListener(view -> startActivity(
+                    new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            ));
+            content.addView(accessibilitySettings);
+        }
 
         Button export = button("Export block lists as JSON");
         export.setOnClickListener(view -> startActivityForResult(
