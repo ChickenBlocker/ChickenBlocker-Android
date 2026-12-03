@@ -457,6 +457,7 @@ public final class SettingsGuardService extends AccessibilityService {
 
         private final Set<String> texts = new HashSet<>();
         private final Set<String> viewIds = new HashSet<>();
+        private boolean checkedControl;
         private boolean checkedSwitch;
         private boolean uncheckedSwitch;
 
@@ -472,12 +473,17 @@ public final class SettingsGuardService extends AccessibilityService {
                     snapshot.viewIds.add(node.getViewIdResourceName().toLowerCase(Locale.ROOT));
                 }
                 CharSequence className = node.getClassName();
-                if (node.isCheckable() && className != null
-                        && className.toString().toLowerCase(Locale.ROOT).contains("switch")) {
+                if (node.isCheckable()) {
                     if (node.isChecked()) {
-                        snapshot.checkedSwitch = true;
-                    } else {
-                        snapshot.uncheckedSwitch = true;
+                        snapshot.checkedControl = true;
+                    }
+                    if (className != null
+                            && className.toString().toLowerCase(Locale.ROOT).contains("switch")) {
+                        if (node.isChecked()) {
+                            snapshot.checkedSwitch = true;
+                        } else {
+                            snapshot.uncheckedSwitch = true;
+                        }
                     }
                 }
                 for (int index = 0; index < node.getChildCount(); index++) {
@@ -504,8 +510,8 @@ public final class SettingsGuardService extends AccessibilityService {
 
         boolean matchesAccessibilityPage(String targetLabel) {
             return hasText(targetLabel)
-                    && hasText("use " + targetLabel)
-                    && hasSwitch();
+                    && ((hasText("use " + targetLabel) && hasSwitch())
+                    || (hasText("accessibility") && checkedControl));
         }
 
         boolean matchesTelegramChannelPage() {

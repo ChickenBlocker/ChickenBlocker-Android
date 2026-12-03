@@ -2,8 +2,8 @@
 
 ChickenBlocker Android is a personal, non-root app blocker. It currently runs as an ordinary install and enforces through its Accessibility service. The project uses Android framework APIs directly and builds without Gradle. It does not require a hosted MDM service.
 
-The current Accessibility enforcement and Settings guard have been tested on Android 14 and
-Android 17.
+The current Accessibility enforcement and Settings guard have been tested on Android 9 with
+MIUI 11, Android 14, and Android 17.
 
 ## Native Ordinary-Install Blocker
 
