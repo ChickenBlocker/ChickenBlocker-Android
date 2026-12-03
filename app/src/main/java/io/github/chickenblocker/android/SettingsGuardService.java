@@ -2,6 +2,7 @@ package io.github.chickenblocker.android;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -55,7 +56,15 @@ public final class SettingsGuardService extends AccessibilityService {
     private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                hideProtectionOverlay();
+                return;
+            }
             handler.postDelayed(() -> {
+                if (!isDeviceUnlocked()) {
+                    hideProtectionOverlay();
+                    return;
+                }
                 if (!settingsExitInProgress) {
                     inspectProtectedWindow();
                 }
@@ -81,6 +90,7 @@ public final class SettingsGuardService extends AccessibilityService {
     protected void onServiceConnected() {
         if (!screenReceiverRegistered) {
             IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(Intent.ACTION_USER_PRESENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -488,6 +498,14 @@ public final class SettingsGuardService extends AccessibilityService {
     }
 
     private void unwindSettingsTask(int backActions, Runnable afterExit) {
+        if (!isDeviceUnlocked()) {
+            hideProtectionOverlay();
+            handler.postDelayed(
+                    () -> unwindSettingsTask(backActions, afterExit),
+                    250
+            );
+            return;
+        }
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || root.getPackageName() == null) {
             handler.postDelayed(
@@ -522,7 +540,7 @@ public final class SettingsGuardService extends AccessibilityService {
     }
 
     private void showProtectionOverlay() {
-        if (protectionOverlay != null) {
+        if (protectionOverlay != null || !isDeviceUnlocked()) {
             return;
         }
         protectionWindowManager = getSystemService(WindowManager.class);
@@ -575,10 +593,16 @@ public final class SettingsGuardService extends AccessibilityService {
     }
 
     private boolean isScreenReady(String rootPackage) {
+        return isDeviceUnlocked() && !"com.android.systemui".equals(rootPackage);
+    }
+
+    private boolean isDeviceUnlocked() {
         PowerManager powerManager = getSystemService(PowerManager.class);
+        KeyguardManager keyguardManager = getSystemService(KeyguardManager.class);
         return powerManager != null
                 && powerManager.isInteractive()
-                && !"com.android.systemui".equals(rootPackage);
+                && keyguardManager != null
+                && !keyguardManager.isKeyguardLocked();
     }
 
     @Override
