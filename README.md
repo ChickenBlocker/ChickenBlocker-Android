@@ -2,6 +2,9 @@
 
 ChickenBlocker Android is a personal, non-root app blocker. It currently runs as an ordinary install and enforces through its Accessibility service. The project uses Android framework APIs directly and builds without Gradle. It does not require a hosted MDM service.
 
+The current Accessibility enforcement and Settings guard have been tested on Android 14 and
+Android 17.
+
 ## Native Ordinary-Install Blocker
 
 ChickenBlocker enforces these rules:
@@ -75,6 +78,16 @@ Build the APK:
 ```bash
 ./build.sh
 ```
+
+To build a different rule set for another device, select its config without replacing the
+default one:
+
+```bash
+BLOCK_CONFIG=.block-config.always-blocked.json ./build.sh
+```
+
+The selected configuration is embedded in the APK. Installing that APK on a device does not
+change the configuration used by APKs already installed on other devices.
 
 The script compiles resources with `aapt2`, compiles Java with `javac`, creates DEX with `d8`, aligns the APK, signs it with a generated local debug key, and verifies the signature. Output:
 

@@ -2,5 +2,6 @@
 build/
 .env
 .block-config.json
+.block-config.always-blocked.json
 debug.keystore
 *.iml

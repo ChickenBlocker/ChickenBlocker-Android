@@ -44,6 +44,7 @@ public final class SettingsGuardService extends AccessibilityService {
         @Override
         public void run() {
             inspectPictureInPictureWindows();
+            enforceCurrentBlockedApp();
             inspectProtectedWindow();
             handler.postDelayed(this, PERMANENT_GUARD_SWEEP_MILLIS);
         }

@@ -7,7 +7,7 @@ ENV_FILE="$PROJECT_DIR/.env"
 BUILD_DIR="$PROJECT_DIR/build"
 MANIFEST="$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 RES_DIR="$PROJECT_DIR/app/src/main/res"
-BLOCK_CONFIG="$PROJECT_DIR/.block-config.json"
+BLOCK_CONFIG="${BLOCK_CONFIG:-$PROJECT_DIR/.block-config.json}"
 SOURCE_DIR="$PROJECT_DIR/app/src/main/java/io/github/chickenblocker/android"
 PACKAGE_PATH="io/github/chickenblocker/android"
 
@@ -43,6 +43,9 @@ done
 if [[ ! -f "$ANDROID_PLATFORM_JAR" ]]; then
     printf 'Android platform jar does not exist: %s\n' "$ANDROID_PLATFORM_JAR" >&2
     exit 1
+fi
+if [[ "$BLOCK_CONFIG" != /* ]]; then
+    BLOCK_CONFIG="$PROJECT_DIR/$BLOCK_CONFIG"
 fi
 if [[ ! -f "$BLOCK_CONFIG" ]]; then
     printf 'Missing %s. Copy .block-config.example.json and configure private defaults.\n' \

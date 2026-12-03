@@ -1,0 +1,74 @@
+{
+  "bypasses": [],
+  "rules": [
+    {
+      "id": "strict",
+      "title": "Always blocked apps",
+      "type": "packages",
+      "waitMinutes": 0,
+      "accessMinutes": 0,
+      "maximumPauseMinutes": 0,
+      "packages": [
+        "com.android.chrome",
+        "com.android.vending",
+        "com.brave.browser",
+        "com.duckduckgo.mobile.android",
+        "com.google.android.apps.youtube.music",
+        "com.google.android.googlequicksearchbox",
+        "com.google.android.youtube",
+        "com.mkarpenko.worldbox",
+        "com.opera.mini.native",
+        "com.vivaldi.browser",
+        "org.mozilla.firefox",
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "org.telegram.messenger.wibble",
+        "org.videolan.vlc"
+      ]
+    },
+    {
+      "id": "browser",
+      "title": "Browser detection",
+      "type": "packages",
+      "waitMinutes": 0,
+      "accessMinutes": 0,
+      "maximumPauseMinutes": 0,
+      "packages": []
+    },
+    {
+      "id": "telegram_channels",
+      "title": "Telegram channels",
+      "type": "telegram_channels",
+      "waitMinutes": 0,
+      "accessMinutes": 0,
+      "maximumPauseMinutes": 0,
+      "packages": []
+    },
+    {
+      "id": "websites",
+      "title": "Blocked sites",
+      "type": "websites",
+      "waitMinutes": 0,
+      "accessMinutes": 0,
+      "maximumPauseMinutes": 0,
+      "sites": []
+    },
+    {
+      "id": "settings",
+      "title": "Protected settings",
+      "type": "settings",
+      "waitMinutes": 0,
+      "accessMinutes": 0,
+      "maximumPauseMinutes": 0
+    },
+    {
+      "id": "picture_in_picture",
+      "title": "Picture-in-picture protection",
+      "type": "picture_in_picture",
+      "waitMinutes": 0,
+      "accessMinutes": 0,
+      "maximumPauseMinutes": 0,
+      "packages": []
+    }
+  ]
+}
