@@ -12,4 +12,6 @@ Always rebuild immediately before installing when switching devices. `build/chic
 
 After installation, verify the expected rule names and timing in the app, confirm the Accessibility service is enabled and bound with no crashed service, and launch a representative blocked package to prove enforcement.
 
+During interactive ADB testing, record the device's current screen sleep/lock setting, temporarily keep the screen awake so UI tests are not interrupted, and restore the original setting after testing even when a test fails.
+
 Keep these device-specific deployment details in Kilo instructions rather than the public README.
