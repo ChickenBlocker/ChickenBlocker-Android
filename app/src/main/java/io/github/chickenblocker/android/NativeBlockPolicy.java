@@ -31,6 +31,7 @@ final class NativeBlockPolicy {
     static final String MODE_LIMITED_APPS = "limited_apps";
     static final String MODE_STRICT = "strict";
     static final String MODE_SETTINGS = "settings";
+    static final String MODE_ADB_SETTINGS = "adb_settings";
     static final String MODE_TELEGRAM_CHANNELS = "telegram_channels";
     static final String MODE_WEBSITES = "websites";
     static final String MODE_PICTURE_IN_PICTURE = "picture_in_picture";
@@ -687,6 +688,23 @@ final class NativeBlockPolicy {
         return isOneOffBypassActive(context) || remainingAccessMillis(context, MODE_SETTINGS) > 0;
     }
 
+    static boolean isAdbEnabled(Context context) {
+        try {
+            return Settings.Global.getInt(
+                    context.getContentResolver(),
+                    Settings.Global.ADB_ENABLED,
+                    0
+            ) != 0 || Settings.Global.getInt(
+                    context.getContentResolver(),
+                    "adb_wifi_enabled",
+                    0
+            ) != 0;
+        } catch (SecurityException error) {
+            // Fail open so the user can still reach Settings and disable debugging.
+            return true;
+        }
+    }
+
     static boolean isOneOffBypassActive(Context context) {
         return activeBypass(context) != null;
     }
@@ -844,6 +862,7 @@ final class NativeBlockPolicy {
             if (!ids.containsAll(Set.of(
                     MODE_BROWSER,
                     MODE_SETTINGS,
+                    MODE_ADB_SETTINGS,
                     MODE_TELEGRAM_CHANNELS,
                     MODE_WEBSITES,
                     MODE_PICTURE_IN_PICTURE

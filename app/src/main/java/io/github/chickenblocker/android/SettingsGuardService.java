@@ -35,6 +35,9 @@ import java.util.Set;
 
 public final class SettingsGuardService extends AccessibilityService {
     private static final String SETTINGS_PACKAGE = "com.android.settings";
+    private static final String SETTINGS_INTELLIGENCE_PACKAGE =
+            "com.android.settings.intelligence";
+    private static final String PLAY_STORE_PACKAGE = "com.android.vending";
     private static final String PREFERENCES = "settings_guard";
     private static final String LAST_MATCH = "last_match";
     private static final long ACTION_DEBOUNCE_MILLIS = 750;
@@ -51,6 +54,8 @@ public final class SettingsGuardService extends AccessibilityService {
     private long lastWebsiteBackAt;
     private long lastPictureInPictureActionAt;
     private Set<String> browserPackages;
+    private String lastWindowPackage;
+    private boolean directPlayStoreLaunch;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean screenReceiverRegistered;
     private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
@@ -112,6 +117,14 @@ public final class SettingsGuardService extends AccessibilityService {
             return;
         }
         String packageName = event.getPackageName().toString();
+        updatePlayStoreLaunchState(event, packageName);
+        if (isProtectedAdbEvent(event, packageName)
+                && !NativeBlockPolicy.isOneOffBypassActive(this)
+                && !NativeBlockPolicy.isAdbEnabled(this)
+                && !NativeBlockPolicy.hasAccess(this, NativeBlockPolicy.MODE_ADB_SETTINGS)) {
+            requestSettingsWait("ADB and developer settings", NativeBlockPolicy.MODE_ADB_SETTINGS);
+            return;
+        }
         if (isProtectedAccessibilityEvent(event, packageName)
                 && !NativeBlockPolicy.isOneOffBypassActive(this)
                 && !NativeBlockPolicy.hasSettingsAccess(this)) {
@@ -139,11 +152,65 @@ public final class SettingsGuardService extends AccessibilityService {
         inspectBrowserWindow();
     }
 
+    private void updatePlayStoreLaunchState(AccessibilityEvent event, String packageName) {
+        if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            return;
+        }
+        if (PLAY_STORE_PACKAGE.equals(packageName)) {
+            if (!PLAY_STORE_PACKAGE.equals(lastWindowPackage)) {
+                directPlayStoreLaunch = isPlayStoreLauncherActivity(event.getClassName());
+            }
+        } else {
+            directPlayStoreLaunch = false;
+        }
+        lastWindowPackage = packageName;
+    }
+
+    private boolean isPlayStoreLauncherActivity(CharSequence className) {
+        if (className == null) {
+            return false;
+        }
+        String eventClassName = normalizedActivityName(className.toString());
+        Intent launcherIntent = getPackageManager().getLaunchIntentForPackage(PLAY_STORE_PACKAGE);
+        if (launcherIntent != null && launcherIntent.getComponent() != null
+                && eventClassName.equals(normalizedActivityName(
+                        launcherIntent.getComponent().getClassName()))) {
+            return true;
+        }
+
+        Intent queryIntent = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(PLAY_STORE_PACKAGE);
+        for (ResolveInfo result : getPackageManager().queryIntentActivities(queryIntent, 0)) {
+            if (result.activityInfo == null) {
+                continue;
+            }
+            if (eventClassName.equals(normalizedActivityName(result.activityInfo.name))
+                    || eventClassName.equals(normalizedActivityName(
+                            result.activityInfo.targetActivity))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String normalizedActivityName(String className) {
+        if (className == null) {
+            return "";
+        }
+        return className.startsWith(".") ? PLAY_STORE_PACKAGE + className : className;
+    }
+
+    private boolean shouldEnforcePackage(String packageName) {
+        return !PLAY_STORE_PACKAGE.equals(packageName) || directPlayStoreLaunch;
+    }
+
     private boolean isProtectedAccessibilityEvent(
             AccessibilityEvent event,
             String packageName
     ) {
-        if (!SETTINGS_PACKAGE.equals(packageName)) {
+        if (!SETTINGS_PACKAGE.equals(packageName)
+                && !SETTINGS_INTELLIGENCE_PACKAGE.equals(packageName)) {
             return false;
         }
         CharSequence className = event.getClassName();
@@ -160,6 +227,25 @@ public final class SettingsGuardService extends AccessibilityService {
             if ("accessibility".equals(normalized)
                     || normalized.contains("chickenblocker blocker and settings guard")
                     || normalized.contains("chickenblocker settings guard")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isProtectedAdbEvent(AccessibilityEvent event, String packageName) {
+        if (!SETTINGS_PACKAGE.equals(packageName)
+                && !SETTINGS_INTELLIGENCE_PACKAGE.equals(packageName)) {
+            return false;
+        }
+        for (CharSequence text : event.getText()) {
+            if (text == null) {
+                continue;
+            }
+            String normalized = text.toString().trim().toLowerCase(Locale.ROOT);
+            if ("developer options".equals(normalized)
+                    || "usb debugging".equals(normalized)
+                    || "wireless debugging".equals(normalized)) {
                 return true;
             }
         }
@@ -183,6 +269,24 @@ public final class SettingsGuardService extends AccessibilityService {
             return;
         }
         if (NativeBlockPolicy.isOneOffBypassActive(this)) {
+            return;
+        }
+        if (SETTINGS_PACKAGE.equals(rootPackage) && page.matchesAdbSettingsPage()) {
+            if (NativeBlockPolicy.isAdbEnabled(this)) {
+                return;
+            }
+            if (NativeBlockPolicy.hasAccess(this, NativeBlockPolicy.MODE_ADB_SETTINGS)) {
+                handler.removeCallbacks(settingsExpiryCheck);
+                handler.postDelayed(
+                        settingsExpiryCheck,
+                        NativeBlockPolicy.remainingAccessMillis(
+                                this,
+                                NativeBlockPolicy.MODE_ADB_SETTINGS
+                        ) + 50
+                );
+                return;
+            }
+            requestSettingsWait("ADB and developer settings", NativeBlockPolicy.MODE_ADB_SETTINGS);
             return;
         }
         if (page.matchesAccessibilityTree()) {
@@ -431,7 +535,8 @@ public final class SettingsGuardService extends AccessibilityService {
     private void blockPackageIfForeground(String packageName, String mode) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || root.getPackageName() == null
-                || !packageName.contentEquals(root.getPackageName())) {
+                || !packageName.contentEquals(root.getPackageName())
+                || !shouldEnforcePackage(packageName)) {
             return;
         }
         String activeMode = NativeBlockPolicy.modeForPackage(this, packageName);
@@ -447,13 +552,15 @@ public final class SettingsGuardService extends AccessibilityService {
         }
         String packageName = root.getPackageName().toString();
         String mode = NativeBlockPolicy.modeForPackage(this, packageName);
-        if (mode != null && !NativeBlockPolicy.hasAccess(this, mode)) {
+        if (mode != null && shouldEnforcePackage(packageName)
+                && !NativeBlockPolicy.hasAccess(this, mode)) {
             blockPackage(packageName, mode);
         }
     }
 
     private boolean isSettingsSurface(String packageName) {
         return SETTINGS_PACKAGE.equals(packageName)
+                || SETTINGS_INTELLIGENCE_PACKAGE.equals(packageName)
                 || "com.miui.securitycenter".equals(packageName)
                 || "com.android.permissioncontroller".equals(packageName)
                 || "com.google.android.permissioncontroller".equals(packageName)
@@ -461,9 +568,13 @@ public final class SettingsGuardService extends AccessibilityService {
     }
 
     private void requestSettingsWait(String matchedRule) {
+        requestSettingsWait(matchedRule, NativeBlockPolicy.MODE_SETTINGS);
+    }
+
+    private void requestSettingsWait(String matchedRule, String mode) {
         blockCurrentPage(
                 matchedRule,
-                () -> openActiveWait(NativeBlockPolicy.MODE_SETTINGS, null)
+                () -> openActiveWait(mode, null)
         );
     }
 
@@ -575,8 +686,7 @@ public final class SettingsGuardService extends AccessibilityService {
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.OPAQUE
         );
         params.gravity = Gravity.TOP | Gravity.START;
@@ -752,6 +862,12 @@ public final class SettingsGuardService extends AccessibilityService {
                     && hasText("15 seconds")
                     && hasText("30 seconds")
                     && hasText("1 minute");
+        }
+
+        boolean matchesAdbSettingsPage() {
+            return hasText("developer options")
+                    || hasText("usb debugging")
+                    || hasText("wireless debugging");
         }
 
         private boolean matchesAppLabel(String appLabel) {

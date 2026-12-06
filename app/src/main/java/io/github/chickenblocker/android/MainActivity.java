@@ -76,6 +76,33 @@ public final class MainActivity extends Activity {
             content.addView(accessibilitySettings);
         }
 
+        boolean adbEnabled = NativeBlockPolicy.isAdbEnabled(this);
+        boolean adbSettingsAccess = NativeBlockPolicy.hasAccess(
+                this,
+                NativeBlockPolicy.MODE_ADB_SETTINGS
+        );
+        addSection(
+                "ADB settings",
+                adbEnabled ? "Debugging enabled; access stays open so it can be disabled"
+                        : NativeBlockPolicy.accessStatus(
+                                this,
+                                NativeBlockPolicy.MODE_ADB_SETTINGS
+                        )
+        );
+        Button adbSettings = button(adbEnabled || adbSettingsAccess
+                ? "Open developer options" : "Unlock developer options");
+        adbSettings.setOnClickListener(view -> {
+            if (adbEnabled || NativeBlockPolicy.hasAccess(
+                    this,
+                    NativeBlockPolicy.MODE_ADB_SETTINGS
+            )) {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+            } else {
+                startUnlocking(NativeBlockPolicy.MODE_ADB_SETTINGS, null);
+            }
+        });
+        content.addView(adbSettings);
+
         Button export = button("Export block lists as JSON");
         export.setOnClickListener(view -> startActivityForResult(
                 new Intent(Intent.ACTION_CREATE_DOCUMENT)
