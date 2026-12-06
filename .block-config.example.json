@@ -74,6 +74,14 @@
       "maximumPauseMinutes": 10
     },
     {
+      "id": "adb_settings",
+      "title": "ADB and developer settings",
+      "type": "settings",
+      "waitMinutes": 180,
+      "accessMinutes": 10,
+      "maximumPauseMinutes": 0
+    },
+    {
       "id": "picture_in_picture",
       "title": "Picture-in-picture protection",
       "type": "picture_in_picture",

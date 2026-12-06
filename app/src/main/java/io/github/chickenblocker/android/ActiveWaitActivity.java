@@ -58,6 +58,7 @@ public final class ActiveWaitActivity extends Activity {
         super.onCreate(savedInstanceState);
         mode = getIntent().getStringExtra(EXTRA_MODE);
         if (!NativeBlockPolicy.MODE_SETTINGS.equals(mode)
+                && !NativeBlockPolicy.MODE_ADB_SETTINGS.equals(mode)
                 && !NativeBlockPolicy.MODE_WEBSITES.equals(mode)
                 && !NativeBlockPolicy.isPackageRule(this, mode)) {
             mode = NativeBlockPolicy.MODE_BROWSER;
@@ -237,6 +238,8 @@ public final class ActiveWaitActivity extends Activity {
             destination = getPackageManager().getLaunchIntentForPackage(targetPackage);
         } else if (NativeBlockPolicy.MODE_SETTINGS.equals(mode)) {
             destination = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        } else if (NativeBlockPolicy.MODE_ADB_SETTINGS.equals(mode)) {
+            destination = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
         }
         if (destination != null) {
             destination.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
