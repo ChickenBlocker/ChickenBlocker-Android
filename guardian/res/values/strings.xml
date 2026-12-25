@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ChickenBlocker Guardian Canary</string>
+    <string name="admin_description">Canary Device Owner used to test ChickenBlocker system protections.</string>
+</resources>
