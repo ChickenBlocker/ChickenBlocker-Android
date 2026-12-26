@@ -158,7 +158,10 @@ public final class SettingsGuardService extends AccessibilityService {
         }
         if (PLAY_STORE_PACKAGE.equals(packageName)) {
             if (!PLAY_STORE_PACKAGE.equals(lastWindowPackage)) {
-                directPlayStoreLaunch = isPlayStoreLauncherActivity(event.getClassName());
+                directPlayStoreLaunch = false;
+            }
+            if (isPlayStoreLauncherActivity(event.getClassName())) {
+                directPlayStoreLaunch = true;
             }
         } else {
             directPlayStoreLaunch = false;
